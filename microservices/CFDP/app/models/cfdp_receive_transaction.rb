@@ -72,7 +72,7 @@ class CfdpReceiveTransaction < CfdpTransaction
         # Keep
         if @tmp_file
           @tmp_file.close
-          success = CfdpMib.put_destination_file(@destination_file_name, @tmp_file) # Unlink handled by CfdpMib
+          success = save_destination_file()
           if success
             @file_status = "FILESTORE_SUCCESS"
           else
@@ -92,7 +92,7 @@ class CfdpReceiveTransaction < CfdpTransaction
         if @checksum.check(@tmp_file, @eof_pdu_hash['FILE_CHECKSUM'], @full_checksum_needed)
           # Move file to final destination
           @tmp_file.close
-          success = CfdpMib.put_destination_file(@destination_file_name, @tmp_file) # Unlink handled by CfdpMib
+          success = save_destination_file()
           if success
             @file_status = "FILESTORE_SUCCESS"
           else
@@ -149,6 +149,14 @@ class CfdpReceiveTransaction < CfdpTransaction
 
     notice_of_completion()
     return true
+  end
+
+  # Store the received file. CfdpMib may rename it (prevent_received_file_overwrite)
+  # so record the name it was actually saved under.
+  def save_destination_file
+    success, actual_filename = CfdpMib.put_destination_file(@destination_file_name, @tmp_file) # Unlink handled by CfdpMib
+    @destination_file_name = actual_filename if success and actual_filename
+    return success
   end
 
   def notice_of_completion

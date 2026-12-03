@@ -138,6 +138,10 @@ class CfdpMib
     return @@entities[entity_id]
   end
 
+  def self.entities
+    return @@entities
+  end
+
   def self.source_entity_id=(id)
     @@source_entity_id = id
   end
@@ -295,6 +299,20 @@ class CfdpMib
     file
   rescue Errno::ENOENT => error
     OpenC3::Logger.error(error.message, scope: ENV['OPENC3_SCOPE'])
+    nil
+  end
+
+  # Size in bytes of a file relative to the root path, or nil if it doesn't exist.
+  # Check this before get_source_file: the bucket client returns an empty file
+  # rather than an error for a key that doesn't exist.
+  def self.file_size(file_name)
+    file_path = File.join(@@root_path, file_name.to_s)
+    if self.bucket
+      OpenC3::Bucket.getClient().head_object(bucket: self.bucket, key: bucket_key(file_path)).content_length
+    else
+      File.file?(file_path) ? File.size(file_path) : nil
+    end
+  rescue OpenC3::Bucket::NotFound
     nil
   end
 
@@ -729,7 +747,7 @@ class CfdpMib
 
     result = []
     if self.bucket
-      dirs, files = OpenC3::Bucket.getClient().list_files(bucket: self.bucket, path: directory_name)
+      dirs, files = OpenC3::Bucket.getClient().list_files(bucket: self.bucket, path: bucket_key(directory_name))
       dirs.each do |dir|
         result << {"directory" => dir}
       end

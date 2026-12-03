@@ -499,6 +499,100 @@ RSpec.describe CfdpController, type: :controller do
     end
   end
 
+  describe "INFO requests" do
+    before(:each) do
+      @orig_bucket_env = ENV['OPENC3_CONFIG_BUCKET']
+      ENV['OPENC3_CONFIG_BUCKET'] = 'config'
+      allow(CfdpMib).to receive(:source_entity_id).and_return(1)
+      allow(CfdpMib).to receive(:entities).and_return({ 1 => {}, 2 => {}, 3 => {} })
+      allow(CfdpMib).to receive(:root_path).and_return('/DEFAULT/targets_modified/CFDP/tmp')
+    end
+
+    after(:each) do
+      ENV['OPENC3_CONFIG_BUCKET'] = @orig_bucket_env
+    end
+
+    it "returns the entity and storage configuration" do
+      allow(CfdpMib).to receive(:bucket).and_return('config')
+      get :info
+      expect(response).to have_http_status(:success)
+      parsed = JSON.parse(response.body)
+      expect(parsed["source_entity_id"]).to eq(1)
+      expect(parsed["remote_entity_ids"]).to eq([2, 3])
+      expect(parsed["root_path"]).to eq('/DEFAULT/targets_modified/CFDP/tmp')
+      expect(parsed["bucket"]).to eq('config')
+      expect(parsed["bucket_explorer_root"]).to eq('config')
+    end
+
+    it "returns no bucket explorer root without a bucket" do
+      allow(CfdpMib).to receive(:bucket).and_return(nil)
+      get :info
+      parsed = JSON.parse(response.body)
+      expect(parsed["bucket"]).to be_nil
+      expect(parsed["bucket_explorer_root"]).to be_nil
+    end
+
+    it "returns no bucket explorer root for a bucket COSMOS does not know" do
+      allow(CfdpMib).to receive(:bucket).and_return('my-s3-bucket')
+      get :info
+      expect(JSON.parse(response.body)["bucket_explorer_root"]).to be_nil
+    end
+  end
+
+  describe "FILE requests" do
+    it "returns the contents of a file in the root path" do
+      allow(CfdpMib).to receive(:file_size).with('listing.txt').and_return(24)
+      file = StringIO.new('[{"name": "small2.bin"}]')
+      expect(CfdpMib).to receive(:get_source_file).with('listing.txt').and_return(file)
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'listing.txt' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to eq('[{"name": "small2.bin"}]')
+    end
+
+    it "returns 404 when the file does not exist" do
+      # The bucket client returns an empty file for a missing key so check first
+      allow(CfdpMib).to receive(:file_size).with('missing.txt').and_return(nil)
+      expect(CfdpMib).not_to receive(:get_source_file)
+      get :file, params: { name: 'missing.txt' }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "returns 413 with the size when the file is larger than max_bytes" do
+      allow(CfdpMib).to receive(:file_size).with('big.bin').and_return(5000000)
+      expect(CfdpMib).not_to receive(:get_source_file)
+      get :file, params: { name: 'big.bin', max_bytes: '1048576' }
+      expect(response).to have_http_status(:payload_too_large)
+      expect(JSON.parse(response.body)["size"]).to eq(5000000)
+    end
+
+    it "returns a file within max_bytes" do
+      allow(CfdpMib).to receive(:file_size).with('small.txt').and_return(3)
+      allow(CfdpMib).to receive(:get_source_file).and_return(StringIO.new('abc'))
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'small.txt', max_bytes: '1048576' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to eq('abc')
+    end
+
+    it "rejects a non-numeric max_bytes" do
+      get :file, params: { name: 'small.txt', max_bytes: 'lots' }
+      expect(response).to have_http_status(:bad_request)
+    end
+
+    it "rejects a path outside the root path" do
+      allow(CfdpMib).to receive(:root_path).and_return('/tmp/cfdp')
+      expect(CfdpMib).not_to receive(:get_source_file)
+      get :file, params: { name: '../../etc/passwd' }
+      expect(response).to have_http_status(:bad_request)
+    end
+
+    it "requires name" do
+      get :file
+      expect(response).to have_http_status(:bad_request)
+    end
+  end
+
   describe "check_authorization" do
     before(:each) do
       # Reset the mock to allow the real method to be called

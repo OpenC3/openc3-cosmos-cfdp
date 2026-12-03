@@ -211,6 +211,71 @@ class CfdpController < ApplicationController
     render :json => { :status => 'error', :message => "#{error.message}\n#{error.backtrace.join("\n")}" }.as_json(), :status => 500
   end
 
+  # Entity and file storage configuration used by the CFDP tool
+  def info
+    return unless check_authorization()
+    bucket = CfdpMib.bucket
+    bucket_explorer_root = nil
+    if bucket
+      # Bucket Explorer names buckets by their OPENC3_<NAME>_BUCKET environment variable
+      ENV.each do |key, value|
+        match = key.match(/^OPENC3_(.+)_BUCKET$/)
+        if match and value == bucket
+          bucket_explorer_root = match[1].downcase
+          break
+        end
+      end
+    end
+    render json: {
+      source_entity_id: CfdpMib.source_entity_id,
+      remote_entity_ids: CfdpMib.entities.keys.reject { |id| id == CfdpMib.source_entity_id }.sort,
+      root_path: CfdpMib.root_path,
+      bucket: bucket,
+      bucket_explorer_root: bucket_explorer_root,
+    }
+  rescue => error
+    render :json => { :status => 'error', :message => "#{error.message}\n#{error.backtrace.join("\n")}" }.as_json(), :status => 500
+  end
+
+  # Contents of a file relative to the CFDP root path, e.g. a received directory listing.
+  # Pass max_bytes to get a 413 (with the size) instead of a larger file.
+  def file
+    params.require(:name)
+    if params[:max_bytes] and params[:max_bytes].to_s !~ /\A\d+\z/
+      render :json => { :status => 'error', :message => "max_bytes must be a non-negative integer" }.as_json(), :status => 400
+      return
+    end
+    return unless check_authorization()
+    root_path = CfdpMib.root_path
+    full_path = File.absolute_path(File.join(root_path, params[:name]))
+    unless full_path == root_path or full_path.start_with?(File.join(root_path, ''))
+      render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
+      return
+    end
+    size = CfdpMib.file_size(params[:name])
+    unless size
+      render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
+      return
+    end
+    if params[:max_bytes] and size > Integer(params[:max_bytes])
+      render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
+      return
+    end
+    file = CfdpMib.get_source_file(params[:name])
+    unless file
+      render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
+      return
+    end
+    file.rewind
+    contents = file.read
+    CfdpMib.complete_source_file(file)
+    send_data contents, filename: File.basename(params[:name]), type: 'text/plain', disposition: 'inline'
+  rescue ActionController::ParameterMissing => error
+    render :json => { :status => 'error', :message => error.message }.as_json(), :status => 400
+  rescue => error
+    render :json => { :status => 'error', :message => "#{error.message}\n#{error.backtrace.join("\n")}" }.as_json(), :status => 500
+  end
+
   # private
 
   def check_authorization

@@ -653,6 +653,41 @@ RSpec.describe CfdpMib do
     end
   end
 
+  describe 'file_size' do
+    it 'returns the size of a file in the root path' do
+      Dir.mktmpdir do |dir|
+        CfdpMib.root_path = dir
+        File.write(File.join(dir, 'exists.txt'), 'hello')
+        expect(CfdpMib.file_size('exists.txt')).to eq(5)
+        expect(CfdpMib.file_size('missing.txt')).to be_nil
+      end
+    end
+
+    context 'with bucket storage' do
+      before(:each) do
+        CfdpMib.bucket = 'test-bucket'
+        CfdpMib.root_path = '/DEFAULT/targets_modified/CFDP/tmp'
+        @mock_client = double('Bucket Client')
+        allow(OpenC3::Bucket).to receive(:getClient).and_return(@mock_client)
+      end
+
+      after(:each) do
+        CfdpMib.bucket = nil
+      end
+
+      it 'returns the object size using a key without a leading /' do
+        head = double('head', content_length: 841)
+        expect(@mock_client).to receive(:head_object).with(bucket: 'test-bucket', key: 'DEFAULT/targets_modified/CFDP/tmp/listing.txt').and_return(head)
+        expect(CfdpMib.file_size('listing.txt')).to eq(841)
+      end
+
+      it 'returns nil when the object does not exist' do
+        allow(@mock_client).to receive(:head_object).and_raise(OpenC3::Bucket::NotFound, 'missing')
+        expect(CfdpMib.file_size('missing.bin')).to be_nil
+      end
+    end
+  end
+
   describe 'directory_listing' do
     before(:each) do
       CfdpMib.root_path = '/tmp'
@@ -694,6 +729,36 @@ RSpec.describe CfdpMib do
 
       result = CfdpMib.directory_listing('../dangerous', 'result.txt')
       expect(result).to be_nil
+    end
+
+    context 'with bucket storage' do
+      before(:each) do
+        # Use the real File methods so paths resolve as they do in production
+        allow(File).to receive(:absolute_path).and_call_original
+        allow(File).to receive(:join).and_call_original
+        CfdpMib.bucket = 'test-bucket'
+        CfdpMib.root_path = '/DEFAULT/targets_modified/CFDP/tmp'
+        @mock_client = double('Bucket Client')
+        allow(OpenC3::Bucket).to receive(:getClient).and_return(@mock_client)
+      end
+
+      after(:each) do
+        CfdpMib.bucket = nil
+      end
+
+      it 'lists the bucket path without a leading /' do
+        expect(@mock_client).to receive(:list_files).with(bucket: 'test-bucket', path: 'DEFAULT/targets_modified/CFDP/tmp')
+          .and_return([['subdir'], [{ 'name' => 'small2.bin', 'modified' => Time.now, 'size' => 500000 }]])
+        json = JSON.parse(CfdpMib.directory_listing('/', 'listing.txt'))
+        expect(json).to include({ 'directory' => 'subdir' })
+        expect(json.find { |entry| entry['name'] == 'small2.bin' }['size']).to eq(500000)
+      end
+
+      it 'lists a subdirectory of the root path' do
+        expect(@mock_client).to receive(:list_files).with(bucket: 'test-bucket', path: 'DEFAULT/targets_modified/CFDP/tmp/subdir')
+          .and_return([[], []])
+        expect(CfdpMib.directory_listing('subdir', 'listing.txt')).to eq('[]')
+      end
     end
   end
 

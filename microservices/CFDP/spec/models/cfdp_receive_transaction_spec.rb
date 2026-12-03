@@ -340,6 +340,32 @@ RSpec.describe CfdpReceiveTransaction do
       expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("FILESTORE_REJECTION")
     end
 
+    it "records the actual file name when the received file is renamed" do
+      allow(CfdpMib).to receive(:put_destination_file).and_return([true, "destination_20261203_120000.txt"])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_SUCCESS")
+      expect(receive_transaction.as_json["destination_file_name"]).to eq("destination_20261203_120000.txt")
+    end
+
+    it "reports a filestore rejection returned as [false, nil]" do
+      allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_REJECTION")
+      expect(receive_transaction.as_json["destination_file_name"]).to eq("destination.txt")
+    end
+
     it "handles checksum failure" do
       allow(@mock_null_checksum).to receive(:check).and_return(false)
 
