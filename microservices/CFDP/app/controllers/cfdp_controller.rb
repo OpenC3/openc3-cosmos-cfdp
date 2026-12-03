@@ -246,18 +246,26 @@ class CfdpController < ApplicationController
       return
     end
     return unless check_authorization()
-    root_path = CfdpMib.root_path
+    root_path = File.absolute_path(CfdpMib.root_path)
     full_path = File.absolute_path(File.join(root_path, params[:name]))
     unless full_path == root_path or full_path.start_with?(File.join(root_path, ''))
       render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
       return
+    end
+    if !CfdpMib.bucket and File.exist?(File.join(CfdpMib.root_path, params[:name]))
+      real_root = File.realpath(CfdpMib.root_path)
+      real_path = File.realpath(File.join(CfdpMib.root_path, params[:name]))
+      unless real_path == real_root or real_path.start_with?(File.join(real_root, ''))
+        render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
+        return
+      end
     end
     size = CfdpMib.file_size(params[:name])
     unless size
       render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
       return
     end
-    if params[:max_bytes] and size > Integer(params[:max_bytes])
+    if params[:max_bytes] and size > Integer(params[:max_bytes].to_s, 10)
       render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
       return
     end
@@ -266,9 +274,12 @@ class CfdpController < ApplicationController
       render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
       return
     end
-    file.rewind
-    contents = file.read
-    CfdpMib.complete_source_file(file)
+    begin
+      file.rewind
+      contents = file.read
+    ensure
+      CfdpMib.complete_source_file(file)
+    end
     send_data contents, filename: File.basename(params[:name]), type: 'text/plain', disposition: 'inline'
   rescue ActionController::ParameterMissing => error
     render :json => { :status => 'error', :message => error.message }.as_json(), :status => 400
