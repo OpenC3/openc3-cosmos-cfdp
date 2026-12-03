@@ -575,6 +575,27 @@ RSpec.describe CfdpController, type: :controller do
       expect(response.body).to eq('abc')
     end
 
+    it "returns 404 when the file disappears before it is read" do
+      allow(CfdpMib).to receive(:file_size).with('gone.txt').and_return(3)
+      allow(CfdpMib).to receive(:get_source_file).with('gone.txt').and_return(nil)
+      get :file, params: { name: 'gone.txt' }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "allows a symlink that points inside the root path" do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, 'real.txt'), 'abc')
+        File.symlink(File.join(dir, 'real.txt'), File.join(dir, 'link.txt'))
+        allow(CfdpMib).to receive(:root_path).and_return(dir)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        allow(CfdpMib).to receive(:file_size).with('link.txt').and_return(3)
+        allow(CfdpMib).to receive(:get_source_file).with('link.txt').and_return(StringIO.new('abc'))
+        allow(CfdpMib).to receive(:complete_source_file)
+        get :file, params: { name: 'link.txt' }
+        expect(response).to have_http_status(:success)
+      end
+    end
+
     it "rejects a non-numeric max_bytes" do
       get :file, params: { name: 'small.txt', max_bytes: 'lots' }
       expect(response).to have_http_status(:bad_request)

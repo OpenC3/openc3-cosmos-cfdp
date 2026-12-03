@@ -130,6 +130,34 @@ RSpec.describe CfdpMib do
       expect(file).to be_nil
     end
 
+    context 'with bucket storage' do
+      before(:each) do
+        CfdpMib.bucket = 'test-bucket'
+        @mock_client = double('Bucket Client')
+        allow(OpenC3::Bucket).to receive(:getClient).and_return(@mock_client)
+      end
+
+      after(:each) do
+        CfdpMib.bucket = nil
+      end
+
+      it 'gets a source file from the bucket' do
+        expect(@mock_client).to receive(:get_object).with(bucket: 'test-bucket', key: 'tmp/test.txt', path: anything) do |path:, **|
+          File.write(path, 'bucket data')
+          Object.new # the client returns a response object
+        end
+        file = CfdpMib.get_source_file('test.txt')
+        expect(file.read).to eq('bucket data')
+        CfdpMib.complete_source_file(file)
+      end
+
+      it 'returns nil for a key that does not exist' do
+        # The bucket client returns nil rather than raising for a missing key
+        allow(@mock_client).to receive(:get_object).and_return(nil)
+        expect(CfdpMib.get_source_file('missing.txt')).to be_nil
+      end
+    end
+
     it 'completes a source file' do
       allow(@tmp_file).to receive(:close)
       CfdpMib.complete_source_file(@tmp_file)

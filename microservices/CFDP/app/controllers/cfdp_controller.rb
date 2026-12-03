@@ -246,25 +246,16 @@ class CfdpController < ApplicationController
       return
     end
     return unless check_authorization()
-    root_path = File.absolute_path(CfdpMib.root_path)
-    full_path = File.absolute_path(File.join(root_path, params[:name]))
-    unless full_path == root_path or full_path.start_with?(File.join(root_path, ''))
+    unless within_root_path?(params[:name])
       render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
       return
-    end
-    if !CfdpMib.bucket and File.exist?(File.join(CfdpMib.root_path, params[:name]))
-      real_root = File.realpath(CfdpMib.root_path)
-      real_path = File.realpath(File.join(CfdpMib.root_path, params[:name]))
-      unless real_path == real_root or real_path.start_with?(File.join(real_root, ''))
-        render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
-        return
-      end
     end
     size = CfdpMib.file_size(params[:name])
     unless size
       render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
       return
     end
+    # Base 10 so a leading 0 isn't read as octal
     if params[:max_bytes] and size > Integer(params[:max_bytes].to_s, 10)
       render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
       return
@@ -288,6 +279,18 @@ class CfdpController < ApplicationController
   end
 
   # private
+
+  # Whether a file name relative to the CFDP root path stays within it. Local
+  # symlinks are resolved so a link can't point outside the root path.
+  def within_root_path?(name)
+    root_path = File.absolute_path(CfdpMib.root_path)
+    full_path = File.absolute_path(File.join(root_path, name))
+    unless CfdpMib.bucket
+      root_path = File.realpath(root_path) if File.exist?(root_path)
+      full_path = File.realpath(full_path) if File.exist?(full_path)
+    end
+    full_path == root_path or full_path.start_with?(File.join(root_path, ''))
+  end
 
   def check_authorization
     cmd_entity_id = nil

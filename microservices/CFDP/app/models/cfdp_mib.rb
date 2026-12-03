@@ -292,7 +292,12 @@ class CfdpMib
     file_name = File.join(@@root_path, source_file_name)
     if self.bucket
       file = Tempfile.new('cfdp', binmode: true)
-      OpenC3::Bucket.getClient().get_object(bucket: self.bucket, key: bucket_key(file_name), path: file.path)
+      # The bucket client returns nil rather than raising for a key that doesn't exist
+      unless OpenC3::Bucket.getClient().get_object(bucket: self.bucket, key: bucket_key(file_name), path: file.path)
+        file.close!
+        OpenC3::Logger.error("Source file #{file_name} not found in bucket #{self.bucket}", scope: ENV['OPENC3_SCOPE'])
+        return nil
+      end
     else
       file = File.open(file_name, 'rb')
     end
@@ -302,9 +307,7 @@ class CfdpMib
     nil
   end
 
-  # Size in bytes of a file relative to the root path, or nil if it doesn't exist.
-  # Check this before get_source_file: the bucket client returns an empty file
-  # rather than an error for a key that doesn't exist.
+  # Size in bytes of a file relative to the root path, or nil if it doesn't exist
   def self.file_size(file_name)
     file_path = File.join(@@root_path, file_name.to_s)
     if self.bucket
