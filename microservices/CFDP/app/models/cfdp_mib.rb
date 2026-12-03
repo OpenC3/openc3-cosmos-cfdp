@@ -359,6 +359,9 @@ class CfdpMib
         file_extension = File.extname(destination_filename)
         base_name = File.basename(destination_filename, file_extension)
         actual_filename = "#{base_name}#{timestamp}#{file_extension}"
+        # Keep the file in the requested directory
+        directory = File.dirname(destination_filename)
+        actual_filename = File.join(directory, actual_filename) unless directory == '.'
         file_name = File.join(@@root_path, actual_filename)
       end
       client.put_object(bucket: self.bucket, key: bucket_key(file_name), body: tmp_file.open.read)
@@ -369,6 +372,9 @@ class CfdpMib
         file_extension = File.extname(destination_filename)
         base_name = File.basename(destination_filename, file_extension)
         actual_filename = "#{base_name}#{timestamp}#{file_extension}"
+        # Keep the file in the requested directory
+        directory = File.dirname(destination_filename)
+        actual_filename = File.join(directory, actual_filename) unless directory == '.'
         file_name = File.join(@@root_path, actual_filename)
       end
       tmp_file.persist(file_name)

@@ -580,6 +580,41 @@ RSpec.describe CfdpController, type: :controller do
       expect(response).to have_http_status(:bad_request)
     end
 
+    it "interprets leading-zero max_bytes as decimal" do
+      allow(CfdpMib).to receive(:file_size).with('small.txt').and_return(9)
+      allow(CfdpMib).to receive(:get_source_file).and_return(StringIO.new('123456789'))
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'small.txt', max_bytes: '010' }
+      expect(response).to have_http_status(:success)
+      get :file, params: { name: 'small.txt', max_bytes: '008' }
+      expect(response).to have_http_status(:payload_too_large)
+    end
+
+    it "closes the source file when reading fails" do
+      allow(CfdpMib).to receive(:file_size).with('broken.txt').and_return(3)
+      file = StringIO.new('abc')
+      allow(file).to receive(:read).and_raise(IOError, 'read failed')
+      allow(CfdpMib).to receive(:get_source_file).and_return(file)
+      expect(CfdpMib).to receive(:complete_source_file).with(file).and_call_original
+      get :file, params: { name: 'broken.txt' }
+      expect(response).to have_http_status(:internal_server_error)
+      expect(file).to be_closed
+    end
+
+    it "rejects a local symlink pointing outside the root path" do
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, 'root')
+        Dir.mkdir(root)
+        File.write(File.join(dir, 'secret.txt'), 'secret')
+        File.symlink(File.join(dir, 'secret.txt'), File.join(root, 'link.txt'))
+        allow(CfdpMib).to receive(:root_path).and_return(root)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        expect(CfdpMib).not_to receive(:get_source_file)
+        get :file, params: { name: 'link.txt' }
+        expect(response).to have_http_status(:bad_request)
+      end
+    end
+
     it "rejects a path outside the root path" do
       allow(CfdpMib).to receive(:root_path).and_return('/tmp/cfdp')
       expect(CfdpMib).not_to receive(:get_source_file)

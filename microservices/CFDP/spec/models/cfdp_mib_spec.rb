@@ -204,6 +204,21 @@ RSpec.describe CfdpMib do
       expect(actual_filename).to eq('noext_file_20250119_143052')
     end
 
+    it 'keeps the directory when adding timestamps' do
+      temp = Tempfile.new('cfdp_dest')
+      allow(temp).to receive(:persist).and_return(true)
+      allow(temp).to receive(:unlink).and_return(true)
+      allow(File).to receive(:exist?).with('/tmp/subdir/test_dest.txt').and_return(true)
+
+      frozen_time = Time.parse('2025-01-19 14:30:52 UTC')
+      allow(Time).to receive(:now).and_return(frozen_time)
+
+      result, actual_filename = CfdpMib.put_destination_file('subdir/test_dest.txt', temp)
+      expect(result).to be true
+      expect(actual_filename).to eq('subdir/test_dest_20250119_143052.txt')
+      expect(temp).to have_received(:persist).with('/tmp/subdir/test_dest_20250119_143052.txt')
+    end
+
     it 'handles errors while putting destination files' do
       temp = Tempfile.new('cfdp_dest')
       allow(temp).to receive(:persist).and_raise('File write error')
