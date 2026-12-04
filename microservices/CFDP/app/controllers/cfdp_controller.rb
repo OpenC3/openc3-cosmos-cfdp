@@ -211,7 +211,94 @@ class CfdpController < ApplicationController
     render :json => { :status => 'error', :message => "#{error.message}\n#{error.backtrace.join("\n")}" }.as_json(), :status => 500
   end
 
+  # Entity and file storage configuration used by the CFDP tool
+  def info
+    return unless check_authorization()
+    bucket = CfdpMib.bucket
+    bucket_explorer_root = nil
+    if bucket
+      # Bucket Explorer names buckets by their OPENC3_<NAME>_BUCKET environment variable
+      ENV.each do |key, value|
+        match = key.match(/^OPENC3_(.+)_BUCKET$/)
+        if match and value == bucket
+          bucket_explorer_root = match[1].downcase
+          break
+        end
+      end
+    end
+    render json: {
+      source_entity_id: CfdpMib.source_entity_id,
+      remote_entity_ids: CfdpMib.entities.keys.reject { |id| id == CfdpMib.source_entity_id }.sort,
+      root_path: CfdpMib.root_path,
+      bucket: bucket,
+      bucket_explorer_root: bucket_explorer_root,
+    }
+  rescue => error
+    render :json => { :status => 'error', :message => "#{error.message}\n#{error.backtrace.join("\n")}" }.as_json(), :status => 500
+  end
+
+  # Contents of a file relative to the CFDP root path, e.g. a received directory listing.
+  # Pass max_bytes to get a 413 (with the size) instead of a larger file.
+  def file
+    params.require(:name)
+    if params[:max_bytes] and params[:max_bytes].to_s !~ /\A\d+\z/
+      render :json => { :status => 'error', :message => "max_bytes must be a non-negative integer" }.as_json(), :status => 400
+      return
+    end
+    return unless check_authorization()
+    unless within_root_path?(params[:name])
+      render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
+      return
+    end
+    size = CfdpMib.file_size(params[:name])
+    unless size
+      render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
+      return
+    end
+    # Base 10 so a leading 0 isn't read as octal
+    max_bytes = Integer(params[:max_bytes].to_s, 10) if params[:max_bytes]
+    if max_bytes and size > max_bytes
+      render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
+      return
+    end
+    file = CfdpMib.get_source_file(params[:name])
+    unless file
+      render :json => { :status => 'error', :message => "File #{params[:name]} not found" }.as_json(), :status => 404
+      return
+    end
+    begin
+      file.rewind
+      contents = (max_bytes ? file.read(max_bytes + 1) : file.read) || ''
+      # The file may have grown or been replaced since the size check.
+      if max_bytes and contents.bytesize > max_bytes
+        size = [file.size, contents.bytesize].max
+        render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
+        return
+      end
+    ensure
+      CfdpMib.complete_source_file(file)
+    end
+    send_data contents, filename: File.basename(params[:name]), type: 'text/plain', disposition: 'inline'
+  rescue ActionController::ParameterMissing => error
+    render :json => { :status => 'error', :message => error.message }.as_json(), :status => 400
+  rescue => error
+    render :json => { :status => 'error', :message => "#{error.message}\n#{error.backtrace.join("\n")}" }.as_json(), :status => 500
+  end
+
   # private
+
+  # Whether a file name relative to the CFDP root path stays within it. Local
+  # symlinks are resolved so a link can't point outside the root path.
+  def within_root_path?(name)
+    root_path = File.absolute_path(CfdpMib.root_path)
+    root_path = File.realpath(root_path) if !CfdpMib.bucket and File.exist?(root_path)
+    full_path = File.join(root_path, name)
+    unless CfdpMib.bucket
+      full_path = File.realpath(full_path) if File.exist?(full_path)
+    end
+    full_path = File.absolute_path(full_path)
+    full_path == root_path or full_path.start_with?(File.join(root_path, ''))
+  end
 
   def check_authorization
     cmd_entity_id = nil

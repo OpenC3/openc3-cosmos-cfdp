@@ -138,6 +138,10 @@ class CfdpMib
     return @@entities[entity_id]
   end
 
+  def self.entities
+    return @@entities
+  end
+
   def self.source_entity_id=(id)
     @@source_entity_id = id
   end
@@ -288,13 +292,30 @@ class CfdpMib
     file_name = File.join(@@root_path, source_file_name)
     if self.bucket
       file = Tempfile.new('cfdp', binmode: true)
-      OpenC3::Bucket.getClient().get_object(bucket: self.bucket, key: bucket_key(file_name), path: file.path)
+      # The bucket client returns nil rather than raising for a key that doesn't exist
+      unless OpenC3::Bucket.getClient().get_object(bucket: self.bucket, key: bucket_key(file_name), path: file.path)
+        file.close!
+        OpenC3::Logger.error("Source file #{file_name} not found in bucket #{self.bucket}", scope: ENV['OPENC3_SCOPE'])
+        return nil
+      end
     else
       file = File.open(file_name, 'rb')
     end
     file
   rescue Errno::ENOENT => error
     OpenC3::Logger.error(error.message, scope: ENV['OPENC3_SCOPE'])
+    nil
+  end
+
+  # Size in bytes of a file relative to the root path, or nil if it doesn't exist
+  def self.file_size(file_name)
+    file_path = File.join(@@root_path, file_name.to_s)
+    if self.bucket
+      OpenC3::Bucket.getClient().head_object(bucket: self.bucket, key: bucket_key(file_path)).content_length
+    else
+      File.file?(file_path) ? File.size(file_path) : nil
+    end
+  rescue OpenC3::Bucket::NotFound
     nil
   end
 
@@ -341,6 +362,9 @@ class CfdpMib
         file_extension = File.extname(destination_filename)
         base_name = File.basename(destination_filename, file_extension)
         actual_filename = "#{base_name}#{timestamp}#{file_extension}"
+        # Keep the file in the requested directory
+        directory = File.dirname(destination_filename)
+        actual_filename = File.join(directory, actual_filename) unless directory == '.'
         file_name = File.join(@@root_path, actual_filename)
       end
       client.put_object(bucket: self.bucket, key: bucket_key(file_name), body: tmp_file.open.read)
@@ -351,6 +375,9 @@ class CfdpMib
         file_extension = File.extname(destination_filename)
         base_name = File.basename(destination_filename, file_extension)
         actual_filename = "#{base_name}#{timestamp}#{file_extension}"
+        # Keep the file in the requested directory
+        directory = File.dirname(destination_filename)
+        actual_filename = File.join(directory, actual_filename) unless directory == '.'
         file_name = File.join(@@root_path, actual_filename)
       end
       tmp_file.persist(file_name)
@@ -363,6 +390,13 @@ class CfdpMib
     return false, nil
   end
 
+  # Whether an absolute path is the root path or inside it. A plain prefix
+  # check would also accept a sibling such as /data/cfdp-private for /data/cfdp.
+  def self.path_within_root?(path)
+    root_path = File.absolute_path(@@root_path)
+    path == root_path or path.start_with?(File.join(root_path, ''))
+  end
+
   def self.filestore_request(action_code, first_file_name, second_file_name)
     # Apply root path
     first_file_name = File.join(@@root_path, first_file_name.to_s)
@@ -371,7 +405,7 @@ class CfdpMib
     # Handle file path safety
     first_file_name = File.absolute_path(first_file_name)
     second_file_name = File.absolute_path(second_file_name) if second_file_name
-    if (first_file_name.index(@@root_path) != 0) or (second_file_name and second_file_name.index(@@root_path) != 0)
+    if !path_within_root?(first_file_name) or (second_file_name and !path_within_root?(second_file_name))
       return "NOT_ALLOWED", "Dangerous filename"
     end
 
@@ -723,13 +757,13 @@ class CfdpMib
     # Handle file path safety
     directory_name = File.absolute_path(directory_name)
     directory_file_name = File.absolute_path(directory_file_name)
-    if (directory_name.index(@@root_path) != 0) or (directory_file_name.index(@@root_path) != 0)
+    if !path_within_root?(directory_name) or !path_within_root?(directory_file_name)
       return nil
     end
 
     result = []
     if self.bucket
-      dirs, files = OpenC3::Bucket.getClient().list_files(bucket: self.bucket, path: directory_name)
+      dirs, files = OpenC3::Bucket.getClient().list_files(bucket: self.bucket, path: bucket_key(directory_name))
       dirs.each do |dir|
         result << {"directory" => dir}
       end

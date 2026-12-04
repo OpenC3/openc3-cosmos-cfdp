@@ -499,6 +499,210 @@ RSpec.describe CfdpController, type: :controller do
     end
   end
 
+  describe "INFO requests" do
+    before(:each) do
+      @orig_bucket_env = ENV['OPENC3_CONFIG_BUCKET']
+      ENV['OPENC3_CONFIG_BUCKET'] = 'config'
+      allow(CfdpMib).to receive(:source_entity_id).and_return(1)
+      allow(CfdpMib).to receive(:entities).and_return({ 1 => {}, 2 => {}, 3 => {} })
+      allow(CfdpMib).to receive(:root_path).and_return('/DEFAULT/targets_modified/CFDP/tmp')
+    end
+
+    after(:each) do
+      ENV['OPENC3_CONFIG_BUCKET'] = @orig_bucket_env
+    end
+
+    it "returns the entity and storage configuration" do
+      allow(CfdpMib).to receive(:bucket).and_return('config')
+      get :info
+      expect(response).to have_http_status(:success)
+      parsed = JSON.parse(response.body)
+      expect(parsed["source_entity_id"]).to eq(1)
+      expect(parsed["remote_entity_ids"]).to eq([2, 3])
+      expect(parsed["root_path"]).to eq('/DEFAULT/targets_modified/CFDP/tmp')
+      expect(parsed["bucket"]).to eq('config')
+      expect(parsed["bucket_explorer_root"]).to eq('config')
+    end
+
+    it "returns no bucket explorer root without a bucket" do
+      allow(CfdpMib).to receive(:bucket).and_return(nil)
+      get :info
+      parsed = JSON.parse(response.body)
+      expect(parsed["bucket"]).to be_nil
+      expect(parsed["bucket_explorer_root"]).to be_nil
+    end
+
+    it "returns no bucket explorer root for a bucket COSMOS does not know" do
+      allow(CfdpMib).to receive(:bucket).and_return('my-s3-bucket')
+      get :info
+      expect(JSON.parse(response.body)["bucket_explorer_root"]).to be_nil
+    end
+  end
+
+  describe "FILE requests" do
+    it "returns the contents of a file in the root path" do
+      allow(CfdpMib).to receive(:file_size).with('listing.txt').and_return(24)
+      file = StringIO.new('[{"name": "small2.bin"}]')
+      expect(CfdpMib).to receive(:get_source_file).with('listing.txt').and_return(file)
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'listing.txt' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to eq('[{"name": "small2.bin"}]')
+    end
+
+    it "returns 404 when the file does not exist" do
+      # The bucket client returns an empty file for a missing key so check first
+      allow(CfdpMib).to receive(:file_size).with('missing.txt').and_return(nil)
+      expect(CfdpMib).not_to receive(:get_source_file)
+      get :file, params: { name: 'missing.txt' }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "returns 413 with the size when the file is larger than max_bytes" do
+      allow(CfdpMib).to receive(:file_size).with('big.bin').and_return(5000000)
+      expect(CfdpMib).not_to receive(:get_source_file)
+      get :file, params: { name: 'big.bin', max_bytes: '1048576' }
+      expect(response).to have_http_status(:payload_too_large)
+      expect(JSON.parse(response.body)["size"]).to eq(5000000)
+    end
+
+    it "returns a file within max_bytes" do
+      allow(CfdpMib).to receive(:file_size).with('small.txt').and_return(3)
+      allow(CfdpMib).to receive(:get_source_file).and_return(StringIO.new('abc'))
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'small.txt', max_bytes: '1048576' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to eq('abc')
+    end
+
+    it "returns 404 when the file disappears before it is read" do
+      allow(CfdpMib).to receive(:file_size).with('gone.txt').and_return(3)
+      allow(CfdpMib).to receive(:get_source_file).with('gone.txt').and_return(nil)
+      get :file, params: { name: 'gone.txt' }
+      expect(response).to have_http_status(:not_found)
+    end
+
+    it "returns an empty file with a zero-byte limit" do
+      allow(CfdpMib).to receive(:file_size).with('empty.txt').and_return(0)
+      allow(CfdpMib).to receive(:get_source_file).with('empty.txt').and_return(StringIO.new(''))
+      allow(CfdpMib).to receive(:complete_source_file).and_call_original
+      get :file, params: { name: 'empty.txt', max_bytes: '0' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to eq('')
+    end
+
+    it "bounds the read when the file grows after the size check" do
+      allow(CfdpMib).to receive(:file_size).with('growing.txt').and_return(3)
+      file = StringIO.new('abcdef')
+      allow(CfdpMib).to receive(:get_source_file).with('growing.txt').and_return(file)
+      expect(file).to receive(:read).with(4).and_call_original
+      expect(CfdpMib).to receive(:complete_source_file).with(file).and_call_original
+      get :file, params: { name: 'growing.txt', max_bytes: '3' }
+      expect(response).to have_http_status(:payload_too_large)
+      expect(JSON.parse(response.body)['size']).to eq(6)
+      expect(file).to be_closed
+    end
+
+    it "allows a symlink that points inside the root path" do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, 'real.txt'), 'abc')
+        File.symlink(File.join(dir, 'real.txt'), File.join(dir, 'link.txt'))
+        allow(CfdpMib).to receive(:root_path).and_return(dir)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        allow(CfdpMib).to receive(:file_size).with('link.txt').and_return(3)
+        allow(CfdpMib).to receive(:get_source_file).with('link.txt').and_return(StringIO.new('abc'))
+        allow(CfdpMib).to receive(:complete_source_file)
+        get :file, params: { name: 'link.txt' }
+        expect(response).to have_http_status(:success)
+      end
+    end
+
+    it "returns 404 for a missing file when the root path is a symlink" do
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, 'root')
+        Dir.mkdir(root)
+        link = File.join(dir, 'link')
+        File.symlink(root, link)
+        allow(CfdpMib).to receive(:root_path).and_return(link)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        expect(CfdpMib).to receive(:file_size).with('missing.txt').and_return(nil)
+        expect(CfdpMib).not_to receive(:get_source_file)
+        get :file, params: { name: 'missing.txt' }
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
+    it "rejects a non-numeric max_bytes" do
+      get :file, params: { name: 'small.txt', max_bytes: 'lots' }
+      expect(response).to have_http_status(:bad_request)
+    end
+
+    it "interprets leading-zero max_bytes as decimal" do
+      allow(CfdpMib).to receive(:file_size).with('small.txt').and_return(9)
+      allow(CfdpMib).to receive(:get_source_file).and_return(StringIO.new('123456789'))
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'small.txt', max_bytes: '010' }
+      expect(response).to have_http_status(:success)
+      get :file, params: { name: 'small.txt', max_bytes: '008' }
+      expect(response).to have_http_status(:payload_too_large)
+    end
+
+    it "closes the source file when reading fails" do
+      allow(CfdpMib).to receive(:file_size).with('broken.txt').and_return(3)
+      file = StringIO.new('abc')
+      allow(file).to receive(:read).and_raise(IOError, 'read failed')
+      allow(CfdpMib).to receive(:get_source_file).and_return(file)
+      expect(CfdpMib).to receive(:complete_source_file).with(file).and_call_original
+      get :file, params: { name: 'broken.txt' }
+      expect(response).to have_http_status(:internal_server_error)
+      expect(file).to be_closed
+    end
+
+    it "rejects a local symlink pointing outside the root path" do
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, 'root')
+        Dir.mkdir(root)
+        File.write(File.join(dir, 'secret.txt'), 'secret')
+        File.symlink(File.join(dir, 'secret.txt'), File.join(root, 'link.txt'))
+        allow(CfdpMib).to receive(:root_path).and_return(root)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        expect(CfdpMib).not_to receive(:get_source_file)
+        get :file, params: { name: 'link.txt' }
+        expect(response).to have_http_status(:bad_request)
+      end
+    end
+
+    it "rejects traversal through a symlink followed by a parent directory" do
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, 'root')
+        Dir.mkdir(root)
+        outside = File.join(dir, 'outside')
+        Dir.mkdir(outside)
+        Dir.mkdir(File.join(outside, 'child'))
+        File.write(File.join(outside, 'secret.txt'), 'secret')
+        File.symlink(File.join(outside, 'child'), File.join(root, 'link'))
+        allow(CfdpMib).to receive(:root_path).and_return(root)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        expect(CfdpMib).not_to receive(:file_size)
+        expect(CfdpMib).not_to receive(:get_source_file)
+        get :file, params: { name: 'link/../secret.txt' }
+        expect(response).to have_http_status(:bad_request)
+      end
+    end
+
+    it "rejects a path outside the root path" do
+      allow(CfdpMib).to receive(:root_path).and_return('/tmp/cfdp')
+      expect(CfdpMib).not_to receive(:get_source_file)
+      get :file, params: { name: '../../etc/passwd' }
+      expect(response).to have_http_status(:bad_request)
+    end
+
+    it "requires name" do
+      get :file
+      expect(response).to have_http_status(:bad_request)
+    end
+  end
+
   describe "check_authorization" do
     before(:each) do
       # Reset the mock to allow the real method to be called
