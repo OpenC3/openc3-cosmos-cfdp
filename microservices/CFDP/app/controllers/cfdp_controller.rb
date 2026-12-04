@@ -256,7 +256,8 @@ class CfdpController < ApplicationController
       return
     end
     # Base 10 so a leading 0 isn't read as octal
-    if params[:max_bytes] and size > Integer(params[:max_bytes].to_s, 10)
+    max_bytes = Integer(params[:max_bytes].to_s, 10) if params[:max_bytes]
+    if max_bytes and size > max_bytes
       render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
       return
     end
@@ -267,7 +268,13 @@ class CfdpController < ApplicationController
     end
     begin
       file.rewind
-      contents = file.read
+      contents = (max_bytes ? file.read(max_bytes + 1) : file.read) || ''
+      # The file may have grown or been replaced since the size check.
+      if max_bytes and contents.bytesize > max_bytes
+        size = [file.size, contents.bytesize].max
+        render :json => { :status => 'error', :message => "File #{params[:name]} is #{size} bytes", :size => size }.as_json(), :status => 413
+        return
+      end
     ensure
       CfdpMib.complete_source_file(file)
     end

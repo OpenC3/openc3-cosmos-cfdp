@@ -582,6 +582,27 @@ RSpec.describe CfdpController, type: :controller do
       expect(response).to have_http_status(:not_found)
     end
 
+    it "returns an empty file with a zero-byte limit" do
+      allow(CfdpMib).to receive(:file_size).with('empty.txt').and_return(0)
+      allow(CfdpMib).to receive(:get_source_file).with('empty.txt').and_return(StringIO.new(''))
+      allow(CfdpMib).to receive(:complete_source_file).and_call_original
+      get :file, params: { name: 'empty.txt', max_bytes: '0' }
+      expect(response).to have_http_status(:success)
+      expect(response.body).to eq('')
+    end
+
+    it "bounds the read when the file grows after the size check" do
+      allow(CfdpMib).to receive(:file_size).with('growing.txt').and_return(3)
+      file = StringIO.new('abcdef')
+      allow(CfdpMib).to receive(:get_source_file).with('growing.txt').and_return(file)
+      expect(file).to receive(:read).with(4).and_call_original
+      expect(CfdpMib).to receive(:complete_source_file).with(file).and_call_original
+      get :file, params: { name: 'growing.txt', max_bytes: '3' }
+      expect(response).to have_http_status(:payload_too_large)
+      expect(JSON.parse(response.body)['size']).to eq(6)
+      expect(file).to be_closed
+    end
+
     it "allows a symlink that points inside the root path" do
       Dir.mktmpdir do |dir|
         File.write(File.join(dir, 'real.txt'), 'abc')
