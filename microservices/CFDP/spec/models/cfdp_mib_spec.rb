@@ -654,6 +654,17 @@ RSpec.describe CfdpMib do
       expect(message).to include('Dangerous filename')
     end
 
+    it 'rejects a sibling directory that shares the root path prefix' do
+      allow(File).to receive(:absolute_path).and_call_original
+      CfdpMib.root_path = '/tmp/cfdp'
+      expect(FileUtils).not_to receive(:touch)
+      status, message = CfdpMib.filestore_request('CREATE_FILE', '../cfdp-private/x.txt', nil)
+      expect(status).to eq('NOT_ALLOWED')
+      expect(message).to include('Dangerous filename')
+      status, = CfdpMib.filestore_request('RENAME_FILE', 'a.txt', '../cfdp-private/a.txt')
+      expect(status).to eq('NOT_ALLOWED')
+    end
+
     it 'handles exceptions during file operations' do
       allow(FileUtils).to receive(:touch).and_raise('File system error')
 
@@ -772,6 +783,15 @@ RSpec.describe CfdpMib do
 
       result = CfdpMib.directory_listing('../dangerous', 'result.txt')
       expect(result).to be_nil
+    end
+
+    it 'rejects a sibling directory that shares the root path prefix' do
+      allow(File).to receive(:absolute_path).and_call_original
+      allow(File).to receive(:join).and_call_original
+      CfdpMib.root_path = '/tmp/cfdp'
+      expect(Dir).not_to receive(:entries)
+      expect(CfdpMib.directory_listing('../cfdp-private', 'result.txt')).to be_nil
+      expect(CfdpMib.directory_listing('test_dir', '../cfdp-private/result.txt')).to be_nil
     end
 
     context 'with bucket storage' do

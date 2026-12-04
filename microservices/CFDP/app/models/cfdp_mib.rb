@@ -390,6 +390,13 @@ class CfdpMib
     return false, nil
   end
 
+  # Whether an absolute path is the root path or inside it. A plain prefix
+  # check would also accept a sibling such as /data/cfdp-private for /data/cfdp.
+  def self.path_within_root?(path)
+    root_path = File.absolute_path(@@root_path)
+    path == root_path or path.start_with?(File.join(root_path, ''))
+  end
+
   def self.filestore_request(action_code, first_file_name, second_file_name)
     # Apply root path
     first_file_name = File.join(@@root_path, first_file_name.to_s)
@@ -398,7 +405,7 @@ class CfdpMib
     # Handle file path safety
     first_file_name = File.absolute_path(first_file_name)
     second_file_name = File.absolute_path(second_file_name) if second_file_name
-    if (first_file_name.index(@@root_path) != 0) or (second_file_name and second_file_name.index(@@root_path) != 0)
+    if !path_within_root?(first_file_name) or (second_file_name and !path_within_root?(second_file_name))
       return "NOT_ALLOWED", "Dangerous filename"
     end
 
@@ -750,7 +757,7 @@ class CfdpMib
     # Handle file path safety
     directory_name = File.absolute_path(directory_name)
     directory_file_name = File.absolute_path(directory_file_name)
-    if (directory_name.index(@@root_path) != 0) or (directory_file_name.index(@@root_path) != 0)
+    if !path_within_root?(directory_name) or !path_within_root?(directory_file_name)
       return nil
     end
 
