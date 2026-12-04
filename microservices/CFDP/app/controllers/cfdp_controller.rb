@@ -291,9 +291,9 @@ class CfdpController < ApplicationController
   # symlinks are resolved so a link can't point outside the root path.
   def within_root_path?(name)
     root_path = File.absolute_path(CfdpMib.root_path)
+    root_path = File.realpath(root_path) if !CfdpMib.bucket and File.exist?(root_path)
     full_path = File.join(root_path, name)
     unless CfdpMib.bucket
-      root_path = File.realpath(root_path) if File.exist?(root_path)
       full_path = File.realpath(full_path) if File.exist?(full_path)
     end
     full_path = File.absolute_path(full_path)

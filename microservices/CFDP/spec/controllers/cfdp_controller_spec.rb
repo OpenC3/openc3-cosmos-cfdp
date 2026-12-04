@@ -617,6 +617,21 @@ RSpec.describe CfdpController, type: :controller do
       end
     end
 
+    it "returns 404 for a missing file when the root path is a symlink" do
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, 'root')
+        Dir.mkdir(root)
+        link = File.join(dir, 'link')
+        File.symlink(root, link)
+        allow(CfdpMib).to receive(:root_path).and_return(link)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        expect(CfdpMib).to receive(:file_size).with('missing.txt').and_return(nil)
+        expect(CfdpMib).not_to receive(:get_source_file)
+        get :file, params: { name: 'missing.txt' }
+        expect(response).to have_http_status(:not_found)
+      end
+    end
+
     it "rejects a non-numeric max_bytes" do
       get :file, params: { name: 'small.txt', max_bytes: 'lots' }
       expect(response).to have_http_status(:bad_request)
