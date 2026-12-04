@@ -636,6 +636,24 @@ RSpec.describe CfdpController, type: :controller do
       end
     end
 
+    it "rejects traversal through a symlink followed by a parent directory" do
+      Dir.mktmpdir do |dir|
+        root = File.join(dir, 'root')
+        Dir.mkdir(root)
+        outside = File.join(dir, 'outside')
+        Dir.mkdir(outside)
+        Dir.mkdir(File.join(outside, 'child'))
+        File.write(File.join(outside, 'secret.txt'), 'secret')
+        File.symlink(File.join(outside, 'child'), File.join(root, 'link'))
+        allow(CfdpMib).to receive(:root_path).and_return(root)
+        allow(CfdpMib).to receive(:bucket).and_return(nil)
+        expect(CfdpMib).not_to receive(:file_size)
+        expect(CfdpMib).not_to receive(:get_source_file)
+        get :file, params: { name: 'link/../secret.txt' }
+        expect(response).to have_http_status(:bad_request)
+      end
+    end
+
     it "rejects a path outside the root path" do
       allow(CfdpMib).to receive(:root_path).and_return('/tmp/cfdp')
       expect(CfdpMib).not_to receive(:get_source_file)
