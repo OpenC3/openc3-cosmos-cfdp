@@ -241,6 +241,8 @@ class CfdpController < ApplicationController
 
   # Contents of a file relative to the CFDP root path, e.g. a received directory listing.
   # Pass max_bytes to get a 413 (with the size) instead of a larger file.
+  # The file is sent as raw bytes: CFDP doesn't define a directory listing format, so a
+  # listing from another implementation may be any text or binary.
   def file
     params.require(:name)
     if params[:max_bytes] and params[:max_bytes].to_s !~ /\A\d+\z/
@@ -280,7 +282,7 @@ class CfdpController < ApplicationController
     ensure
       CfdpMib.complete_source_file(file)
     end
-    send_data contents, filename: File.basename(params[:name]), type: 'text/plain', disposition: 'inline'
+    send_data contents, filename: File.basename(params[:name]), type: 'application/octet-stream', disposition: 'inline'
   rescue ActionController::ParameterMissing => error
     render :json => { :status => 'error', :message => error.message }.as_json(), :status => 400
   rescue => error

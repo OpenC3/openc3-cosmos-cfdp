@@ -550,6 +550,17 @@ RSpec.describe CfdpController, type: :controller do
       expect(response.body).to eq('[{"name": "small2.bin"}]')
     end
 
+    it "returns binary contents unchanged" do
+      contents = "\x00\x01\xFF\xFE listing".b
+      allow(CfdpMib).to receive(:file_size).with('listing.bin').and_return(contents.bytesize)
+      allow(CfdpMib).to receive(:get_source_file).with('listing.bin').and_return(StringIO.new(contents))
+      allow(CfdpMib).to receive(:complete_source_file)
+      get :file, params: { name: 'listing.bin' }
+      expect(response).to have_http_status(:success)
+      expect(response.media_type).to eq('application/octet-stream')
+      expect(response.body.b).to eq(contents)
+    end
+
     it "returns 404 when the file does not exist" do
       # The bucket client returns an empty file for a missing key so check first
       allow(CfdpMib).to receive(:file_size).with('missing.txt').and_return(nil)
