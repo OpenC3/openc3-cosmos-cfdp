@@ -799,4 +799,59 @@ RSpec.describe CfdpController, type: :controller do
       expect(JSON.parse(response.body)["message"]).to include("Unknown entity")
     end
   end
+
+  # file and info read local storage and configuration, so permission on a remote or
+  # destination entity's target must not grant access when the source entity's is denied.
+  describe "file and info authorization" do
+    before(:each) do
+      allow(controller).to receive(:check_authorization).and_call_original
+      allow(controller).to receive(:authorization).and_call_original
+      allow(CfdpMib).to receive(:source_entity_id).and_return(1)
+      allow(CfdpMib).to receive(:entity).with(1).and_return({ "cmd_info" => %w[SRC PKT ITEM] })
+      allow(CfdpMib).to receive(:entity).with(2).and_return({ "cmd_info" => %w[REMOTE PKT ITEM] })
+      allow(CfdpMib).to receive(:entities).and_return({ 1 => {}, 2 => {} })
+      allow(CfdpMib).to receive(:root_path).and_return('/tmp')
+      allow(CfdpMib).to receive(:bucket).and_return('config')
+      allow(CfdpMib).to receive(:file_size).with('listing.txt').and_return(2)
+      allow(CfdpMib).to receive(:get_source_file).with('listing.txt') { StringIO.new('[]') }
+      allow(CfdpMib).to receive(:complete_source_file)
+    end
+
+    def allow_targets(*allowed)
+      allow(controller).to receive(:authorize) do |permission:, target_name:, **|
+        raise OpenC3::ForbiddenError, "#{permission} #{target_name}" unless allowed.include?(target_name)
+      end
+    end
+
+    [:remote_entity_id, :destination_entity_id].each do |selector|
+      it "denies file when only the #{selector} entity is permitted" do
+        allow_targets('REMOTE')
+        get :file, params: { name: 'listing.txt', selector => '2' }
+        expect(response).to have_http_status(:forbidden)
+        expect(CfdpMib).not_to have_received(:get_source_file)
+      end
+
+      it "denies info when only the #{selector} entity is permitted" do
+        allow_targets('REMOTE')
+        get :info, params: { selector => '2' }
+        expect(response).to have_http_status(:forbidden)
+      end
+
+      it "allows file and info with source entity permission whatever #{selector} is" do
+        allow_targets('SRC')
+        get :file, params: { name: 'listing.txt', selector => '2' }
+        expect(response).to have_http_status(:success)
+        expect(response.body).to eq('[]')
+        get :info, params: { selector => '2' }
+        expect(response).to have_http_status(:success)
+      end
+    end
+
+    it "still authorizes remote entity commands against the remote entity" do
+      allow_targets('REMOTE')
+      expect(@mock_user).to receive(:start_directory_listing).and_return(@mock_transaction)
+      post :directory_listing, params: { remote_entity_id: "2", directory_name: "d", directory_file_name: "f.txt" }
+      expect(response).to have_http_status(:success)
+    end
+  end
 end

@@ -51,6 +51,7 @@ class CfdpReceiveTransaction < CfdpTransaction
     @inactivity_timeout = nil
     @inactivity_count = 0
     @keep_alive_timeout = nil
+    @complete_on_resume = false
     CfdpMib.transactions[@id] = self
     handle_pdu(pdu_hash, no_persist: no_persist)
     @inactivity_timeout = Time.now + CfdpMib.entity(@source_entity_id)['keep_alive_interval']
@@ -84,9 +85,14 @@ class CfdpReceiveTransaction < CfdpTransaction
       return true
     end
 
+    # Suspended while completing, e.g. a retransmitted EOF. update retries after resume.
+    return true if @complete_on_resume
+
     if @source_file_name and @destination_file_name
       if complete_file_received?
         @tmp_file ||= Tempfile.new('cfdp', binmode: true)
+        # Closed by an attempt that the fault handler suspended (see below)
+        @tmp_file.open if @tmp_file.closed?
 
         # Complete
         if @checksum.check(@tmp_file, @eof_pdu_hash['FILE_CHECKSUM'], @full_checksum_needed)
@@ -99,13 +105,16 @@ class CfdpReceiveTransaction < CfdpTransaction
             @file_status = "FILESTORE_REJECTION"
             @condition_code = "FILESTORE_REJECTION"
             handle_fault()
+            return suspend_completion() if @state == "SUSPENDED"
           end
           @delivery_code = "DATA_COMPLETE"
         else
-          @tmp_file.unlink
+          # Set before handle_fault so a cancellation reports them in its Finished PDU
           @file_status = "FILE_DISCARDED"
           @condition_code = "FILE_CHECKSUM_FAILURE"
           handle_fault()
+          return suspend_completion() if @state == "SUSPENDED"
+          @tmp_file.unlink
           @delivery_code = "DATA_INCOMPLETE"
         end
         @tmp_file = nil
@@ -148,6 +157,14 @@ class CfdpReceiveTransaction < CfdpTransaction
     end
 
     notice_of_completion()
+    return true
+  end
+
+  # A fault handler of ISSUE_NOTICE_OF_SUSPENSION suspended the transaction while completing.
+  # Finishing now would overwrite SUSPENDED with FINISHED, so keep the received file and let
+  # update run check_complete again once the transaction is resumed.
+  def suspend_completion
+    @complete_on_resume = true
     return true
   end
 
@@ -259,6 +276,11 @@ class CfdpReceiveTransaction < CfdpTransaction
 
   def update
     if @state != "SUSPENDED"
+      if @complete_on_resume and @state == "ACTIVE"
+        @complete_on_resume = false
+        check_complete()
+        save_state
+      end
       if @check_timeout
         if Time.now > @check_timeout
           @check_timeout_count += 1
@@ -683,7 +705,8 @@ class CfdpReceiveTransaction < CfdpTransaction
       'finished_ack_timeout' => @finished_ack_timeout&.iso8601(6),
       'finished_pdu' => @finished_pdu,
       'finished_ack_pdu_hash' => @finished_ack_pdu_hash,
-      'prompt_pdu_hash' => @prompt_pdu_hash
+      'prompt_pdu_hash' => @prompt_pdu_hash,
+      'complete_on_resume' => @complete_on_resume
     }
     state_data.compact!
 
@@ -733,6 +756,7 @@ class CfdpReceiveTransaction < CfdpTransaction
     @finished_pdu = state_data['finished_pdu']
     @finished_ack_pdu_hash = state_data['finished_ack_pdu_hash']
     @prompt_pdu_hash = state_data['prompt_pdu_hash']
+    @complete_on_resume = state_data['complete_on_resume'] || false
 
     OpenC3::Logger.info("CFDP Transaction #{@id} state loaded", scope: ENV['OPENC3_SCOPE'])
     return state_data

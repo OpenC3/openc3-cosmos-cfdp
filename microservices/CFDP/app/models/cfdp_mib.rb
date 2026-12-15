@@ -315,7 +315,8 @@ class CfdpMib
     else
       File.file?(file_path) ? File.size(file_path) : nil
     end
-  rescue OpenC3::Bucket::NotFound
+  # Errno::ENOENT: the local file was deleted between File.file? and File.size
+  rescue OpenC3::Bucket::NotFound, Errno::ENOENT
     nil
   end
 

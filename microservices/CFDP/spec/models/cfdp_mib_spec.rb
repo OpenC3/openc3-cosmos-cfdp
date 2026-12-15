@@ -717,6 +717,25 @@ RSpec.describe CfdpMib do
       end
     end
 
+    it 'returns nil when the file is deleted after the existence check' do
+      Dir.mktmpdir do |dir|
+        CfdpMib.root_path = dir
+        path = File.join(dir, 'gone.txt')
+        File.write(path, 'hello')
+        allow(File).to receive(:size).and_call_original
+        allow(File).to receive(:size).with(path).and_raise(Errno::ENOENT, path)
+        expect(CfdpMib.file_size('gone.txt')).to be_nil
+      end
+    end
+
+    it 'returns 0 for an empty file' do
+      Dir.mktmpdir do |dir|
+        CfdpMib.root_path = dir
+        File.write(File.join(dir, 'empty.txt'), '')
+        expect(CfdpMib.file_size('empty.txt')).to eq(0)
+      end
+    end
+
     context 'with bucket storage' do
       before(:each) do
         CfdpMib.bucket = 'test-bucket'

@@ -212,8 +212,10 @@ class CfdpController < ApplicationController
   end
 
   # Entity and file storage configuration used by the CFDP tool
+  # file and info read local storage and configuration so they always authorize against
+  # the source entity, whatever remote_entity_id or destination_entity_id is passed.
   def info
-    return unless check_authorization()
+    return unless check_authorization(entity_id: CfdpMib.source_entity_id)
     bucket = CfdpMib.bucket
     bucket_explorer_root = nil
     if bucket
@@ -245,7 +247,7 @@ class CfdpController < ApplicationController
       render :json => { :status => 'error', :message => "max_bytes must be a non-negative integer" }.as_json(), :status => 400
       return
     end
-    return unless check_authorization()
+    return unless check_authorization(entity_id: CfdpMib.source_entity_id)
     unless within_root_path?(params[:name])
       render :json => { :status => 'error', :message => "File must be within the CFDP root path" }.as_json(), :status => 400
       return
@@ -300,11 +302,15 @@ class CfdpController < ApplicationController
     full_path == root_path or full_path.start_with?(File.join(root_path, ''))
   end
 
-  def check_authorization
+  # Pass entity_id to authorize against that entity instead of the one the params select
+  def check_authorization(entity_id: nil)
     cmd_entity_id = nil
     cmd_entity = nil
 
-    if params[:remote_entity_id]
+    if entity_id
+      cmd_entity_id = entity_id
+      cmd_entity = CfdpMib.entity(cmd_entity_id)
+    elsif params[:remote_entity_id]
       if params[:remote_entity_id].to_i.to_s != params[:remote_entity_id].to_s
         render :json => { :status => 'error', :message => "remote_entity_id must be numeric" }.as_json(), :status => 400
         return false

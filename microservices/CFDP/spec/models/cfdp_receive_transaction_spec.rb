@@ -172,6 +172,8 @@ RSpec.describe CfdpReceiveTransaction do
     allow(@mock_tempfile).to receive(:write)
     allow(@mock_tempfile).to receive(:close)
     allow(@mock_tempfile).to receive(:unlink)
+    allow(@mock_tempfile).to receive(:closed?).and_return(false)
+    allow(@mock_tempfile).to receive(:open)
     allow(@mock_tempfile).to receive(:path).and_return("/tmp/cfdp_test")
     allow(Tempfile).to receive(:new).and_return(@mock_tempfile)
 
@@ -378,6 +380,50 @@ RSpec.describe CfdpReceiveTransaction do
       expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILE_DISCARDED")
       expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("FILE_CHECKSUM_FAILURE")
       expect(receive_transaction.instance_variable_get(:@delivery_code)).to eq("DATA_INCOMPLETE")
+    end
+
+    it "stays suspended when a filestore rejection suspends it and saves again after resume" do
+      @destination_entity['fault_handler']['FILESTORE_REJECTION'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+      @destination_entity['keep_alive_interval'] = 5
+      allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction).not_to receive(:notice_of_completion)
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(receive_transaction.instance_variable_get(:@tmp_file)).not_to be_nil
+
+      # A retransmitted EOF while suspended must not try to save again
+      receive_transaction.check_complete
+      receive_transaction.update
+      expect(CfdpMib).to have_received(:put_destination_file).once
+      expect(receive_transaction.state).to eq("SUSPENDED")
+
+      RSpec::Mocks.space.proxy_for(receive_transaction).reset
+      allow(CfdpMib).to receive(:put_destination_file).and_return([true, "destination.txt"])
+      receive_transaction.resume
+      receive_transaction.update
+      expect(receive_transaction.state).to eq("FINISHED")
+      expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_SUCCESS")
+      expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("NO_ERROR")
+    end
+
+    it "stays suspended when a checksum failure suspends it" do
+      @destination_entity['fault_handler']['FILE_CHECKSUM_FAILURE'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+      allow(@mock_null_checksum).to receive(:check).and_return(false)
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(receive_transaction.instance_variable_get(:@tmp_file)).not_to be_nil
     end
 
     it "processes filestore requests" do
