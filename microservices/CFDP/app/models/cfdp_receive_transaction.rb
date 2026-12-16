@@ -111,11 +111,11 @@ class CfdpReceiveTransaction < CfdpTransaction
         else
           # Set before handle_fault so a cancellation reports them in its Finished PDU
           @file_status = "FILE_DISCARDED"
+          @delivery_code = "DATA_INCOMPLETE"
           @condition_code = "FILE_CHECKSUM_FAILURE"
           handle_fault()
           return suspend_completion() if @state == "SUSPENDED"
           @tmp_file.unlink
-          @delivery_code = "DATA_INCOMPLETE"
         end
         @tmp_file = nil
       else
@@ -280,6 +280,7 @@ class CfdpReceiveTransaction < CfdpTransaction
         @complete_on_resume = false
         check_complete()
         save_state
+        return if @state == "SUSPENDED"
       end
       if @check_timeout
         if Time.now > @check_timeout

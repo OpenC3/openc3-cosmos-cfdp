@@ -426,6 +426,48 @@ RSpec.describe CfdpReceiveTransaction do
       expect(receive_transaction.instance_variable_get(:@tmp_file)).not_to be_nil
     end
 
+    [0, 1].each do |protocol_version|
+      it "reports incomplete delivery when canceled after checksum suspension with version #{protocol_version}" do
+        @source_entity['protocol_version'] = protocol_version
+        @destination_entity['protocol_version'] = protocol_version
+        @destination_entity['fault_handler']['FILE_CHECKSUM_FAILURE'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+        allow(@mock_null_checksum).to receive(:check).and_return(false)
+
+        receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+        receive_transaction.handle_pdu(@file_data_pdu_hash)
+        receive_transaction.handle_pdu(@file_data_pdu_hash2)
+        receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+        receive_transaction.check_complete
+        expect(receive_transaction.state).to eq("SUSPENDED")
+
+        expect(CfdpPdu).to receive(:build_finished_pdu).with(hash_including(
+          delivery_code: "DATA_INCOMPLETE", file_status: "FILE_DISCARDED"))
+        receive_transaction.cancel
+      end
+    end
+
+    it "does not process expired timers when completion suspends again after resume" do
+      @destination_entity['keep_alive_interval'] = 5
+      @destination_entity['fault_handler']['FILESTORE_REJECTION'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+      @destination_entity['fault_handler']['CHECK_LIMIT_REACHED'] = 'ISSUE_NOTICE_OF_CANCELLATION'
+      @source_entity['check_limit'] = 1
+      allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+      receive_transaction.check_complete
+      # An EOF received before the last segment can leave this timer pending.
+      receive_transaction.instance_variable_set(:@check_timeout, Time.now - 1)
+      receive_transaction.resume
+
+      expect(receive_transaction).not_to receive(:notice_of_completion)
+      receive_transaction.update
+      expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(receive_transaction.instance_variable_get(:@check_timeout_count)).to eq(0)
+    end
+
     it "processes filestore requests" do
       metadata_with_tlv = @metadata_pdu_hash.dup
       metadata_with_tlv["TLVS"] = [
