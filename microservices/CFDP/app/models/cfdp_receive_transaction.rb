@@ -93,6 +93,7 @@ class CfdpReceiveTransaction < CfdpTransaction
         @tmp_file ||= Tempfile.new('cfdp', binmode: true)
         # Closed by an attempt that the fault handler suspended (see below)
         @tmp_file.open if @tmp_file.closed?
+        faulted = false
 
         # Complete
         if @checksum.check(@tmp_file, @eof_pdu_hash['FILE_CHECKSUM'], @full_checksum_needed)
@@ -106,6 +107,7 @@ class CfdpReceiveTransaction < CfdpTransaction
             @file_status = "FILESTORE_REJECTION"
             @condition_code = "FILESTORE_REJECTION"
             handle_fault()
+            faulted = true
             return suspend_completion() if @state == "SUSPENDED"
           end
         else
@@ -114,12 +116,14 @@ class CfdpReceiveTransaction < CfdpTransaction
           @condition_code = "FILE_CHECKSUM_FAILURE"
           @delivery_code = "DATA_INCOMPLETE"
           handle_fault()
+          faulted = true
           return suspend_completion() if @state == "SUSPENDED"
           @tmp_file.unlink
         end
         @tmp_file = nil
-        # Cancellation already reports completion; abandonment must not send Finished.
-        return true if @state == "CANCELED" or @state == "ABANDONED"
+        # A fault handler cancellation already reported completion; abandonment must not send Finished.
+        # A transaction canceled before the file completed still reports the stored file below.
+        return true if faulted and (@state == "CANCELED" or @state == "ABANDONED")
       else
         # Still waiting on file data
         return false
