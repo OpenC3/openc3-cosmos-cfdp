@@ -297,6 +297,7 @@ class CfdpReceiveTransaction < CfdpTransaction
         @complete_on_resume = false
         check_complete()
         save_state
+        return if @state == "SUSPENDED" or @state == "ABANDONED"
       end
       if @check_timeout
         if Time.now > @check_timeout

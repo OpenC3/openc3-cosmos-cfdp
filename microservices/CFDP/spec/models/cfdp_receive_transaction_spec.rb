@@ -425,7 +425,7 @@ RSpec.describe CfdpReceiveTransaction do
       receive_transaction.handle_pdu(@file_data_pdu_hash2)
       receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
 
-      expect(receive_transaction).not_to receive(:notice_of_completion)
+      allow(receive_transaction).to receive(:notice_of_completion).and_call_original
       expect(receive_transaction.check_complete).to be true
       expect(receive_transaction.state).to eq("SUSPENDED")
       expect(receive_transaction.instance_variable_get(:@tmp_file)).not_to be_nil
@@ -435,14 +435,38 @@ RSpec.describe CfdpReceiveTransaction do
       receive_transaction.update
       expect(CfdpMib).to have_received(:put_destination_file).once
       expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(receive_transaction).not_to have_received(:notice_of_completion)
 
-      RSpec::Mocks.space.proxy_for(receive_transaction).reset
       allow(CfdpMib).to receive(:put_destination_file).and_return([true, "destination.txt"])
       receive_transaction.resume
       receive_transaction.update
+      expect(receive_transaction).to have_received(:notice_of_completion).once
       expect(receive_transaction.state).to eq("FINISHED")
       expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_SUCCESS")
       expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("NO_ERROR")
+    end
+
+    it "does not process expired timers when completion suspends again after resume" do
+      @destination_entity['fault_handler']['FILESTORE_REJECTION'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+      @destination_entity['fault_handler']['CHECK_LIMIT_REACHED'] = 'ISSUE_NOTICE_OF_CANCELLATION'
+      @destination_entity['keep_alive_interval'] = 5
+      allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+      receive_transaction.check_complete
+      receive_transaction.instance_variable_set(:@check_timeout, Time.now - 1)
+      receive_transaction.instance_variable_set(:@check_timeout_count, @source_entity['check_limit'] - 1)
+
+      expect(receive_transaction).not_to receive(:notice_of_completion)
+      receive_transaction.resume
+      receive_transaction.update
+
+      expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(CfdpMib).to have_received(:put_destination_file).twice
+      expect(receive_transaction.instance_variable_get(:@check_timeout_count)).to eq(@source_entity['check_limit'] - 1)
     end
 
     it "stays suspended when a checksum failure suspends it" do
