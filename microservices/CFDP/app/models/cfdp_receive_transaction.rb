@@ -270,6 +270,19 @@ class CfdpReceiveTransaction < CfdpTransaction
     notice_of_completion()
   end
 
+  # An abandoned transaction sends no further PDUs and update no longer runs its timers, so
+  # clear them. A pending Finished ACK timer would otherwise keep cleanup_ready? false forever.
+  def abandon
+    if @state != "FINISHED"
+      @check_timeout = nil
+      @nak_timeout = nil
+      @keep_alive_timeout = nil
+      @inactivity_timeout = nil
+      @finished_ack_timeout = nil
+    end
+    super()
+  end
+
   def suspend
     if @transmission_mode == "ACKNOWLEDGED"
       super()

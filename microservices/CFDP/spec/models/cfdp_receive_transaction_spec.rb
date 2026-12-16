@@ -652,6 +652,20 @@ RSpec.describe CfdpReceiveTransaction do
       expect(receive_transaction.instance_variable_get(:@finished_count)).to eq(1)
     end
 
+    it "clears a pending finished_ack_timeout when a canceled transaction is abandoned" do
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.cancel
+      expect(receive_transaction.instance_variable_get(:@finished_ack_timeout)).not_to be_nil
+      expect(receive_transaction.cleanup_ready?).to be false
+
+      receive_transaction.abandon
+      receive_transaction.update
+
+      expect(receive_transaction.state).to eq("ABANDONED")
+      expect(receive_transaction.instance_variable_get(:@finished_ack_timeout)).to be_nil
+      expect(receive_transaction.cleanup_ready?).to be true
+    end
+
     it "handles finished_ack limit reached" do
       receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
       receive_transaction.instance_variable_set(:@state, "FINISHED")
