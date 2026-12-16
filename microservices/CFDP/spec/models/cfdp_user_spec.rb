@@ -871,13 +871,31 @@ RSpec.describe CfdpUser, type: :model do
     it "handles a directory listing response" do
       expect(CfdpTopic).to receive(:write_indication).with('Directory-Listing-Response',
         transaction_id: "5__10", response_code: "SUCCESSFUL",
-        directory_name: "/tmp", directory_file_name: "listing.txt")
+        directory_name: "/tmp", directory_file_name: "listing.txt",
+        file_transaction_id: "#{@destination_entity_id}__1")
 
       metadata_pdu_hash = { "SOURCE_ENTITY_ID" => @destination_entity_id, "SEQUENCE_NUMBER" => 1 }
       messages_to_user = [
         { "MSG_TYPE" => "ORIGINATING_TRANSACTION_ID", "SOURCE_ENTITY_ID" => 5, "SEQUENCE_NUMBER" => 10 },
         { "MSG_TYPE" => "DIRECTORY_LISTING_RESPONSE", "DIRECTORY_NAME" => "/tmp",
           "DIRECTORY_FILE_NAME" => "listing.txt", "RESPONSE_CODE" => "SUCCESSFUL" }
+      ]
+
+      @user.handle_messages_to_user(metadata_pdu_hash, messages_to_user)
+    end
+
+    it "has no file transaction for an unsuccessful directory listing response" do
+      # An unsuccessful response carries no listing file
+      expect(CfdpTopic).to receive(:write_indication).with('Directory-Listing-Response',
+        transaction_id: "5__10", response_code: "UNSUCCESSFUL",
+        directory_name: "/tmp", directory_file_name: "listing.txt",
+        file_transaction_id: nil)
+
+      metadata_pdu_hash = { "SOURCE_ENTITY_ID" => @destination_entity_id, "SEQUENCE_NUMBER" => 1 }
+      messages_to_user = [
+        { "MSG_TYPE" => "ORIGINATING_TRANSACTION_ID", "SOURCE_ENTITY_ID" => 5, "SEQUENCE_NUMBER" => 10 },
+        { "MSG_TYPE" => "DIRECTORY_LISTING_RESPONSE", "DIRECTORY_NAME" => "/tmp",
+          "DIRECTORY_FILE_NAME" => "listing.txt", "RESPONSE_CODE" => "UNSUCCESSFUL" }
       ]
 
       @user.handle_messages_to_user(metadata_pdu_hash, messages_to_user)

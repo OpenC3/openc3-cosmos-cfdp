@@ -686,9 +686,17 @@ class CfdpUser
 
       when :DIRECTORY_LISTING_RESPONSE
         transaction_id = CfdpTransaction.build_transaction_id(source_entity_id, sequence_number)
+        # file_transaction_id is the incoming transaction carrying the listing file
+        # so a caller can wait for it to finish before reading the file.
+        # An unsuccessful response carries no file.
+        file_transaction_id = nil
+        if response_code == "SUCCESSFUL"
+          file_transaction_id = CfdpTransaction.build_transaction_id(metadata_pdu_hash["SOURCE_ENTITY_ID"], metadata_pdu_hash["SEQUENCE_NUMBER"])
+        end
         CfdpTopic.write_indication('Directory-Listing-Response',
           transaction_id: transaction_id, response_code: response_code,
-          directory_name: directory_name, directory_file_name: directory_file_name)
+          directory_name: directory_name, directory_file_name: directory_file_name,
+          file_transaction_id: file_transaction_id)
 
       when :REPORT
         transaction_id = CfdpTransaction.build_transaction_id(request_source_entity_id, request_sequence_number)

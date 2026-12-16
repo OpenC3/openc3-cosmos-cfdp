@@ -13,5 +13,7 @@ Rails.application.routes.draw do
     get "/indications/:transaction_id" => "cfdp#indications"
     get "/indications" => "cfdp#indications"
     get "/transactions" => "cfdp#transactions"
+    get "/info" => "cfdp#info"
+    get "/file" => "cfdp#file"
   end
 end

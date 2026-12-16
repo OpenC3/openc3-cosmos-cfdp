@@ -172,6 +172,8 @@ RSpec.describe CfdpReceiveTransaction do
     allow(@mock_tempfile).to receive(:write)
     allow(@mock_tempfile).to receive(:close)
     allow(@mock_tempfile).to receive(:unlink)
+    allow(@mock_tempfile).to receive(:closed?).and_return(false)
+    allow(@mock_tempfile).to receive(:open)
     allow(@mock_tempfile).to receive(:path).and_return("/tmp/cfdp_test")
     allow(Tempfile).to receive(:new).and_return(@mock_tempfile)
 
@@ -340,6 +342,65 @@ RSpec.describe CfdpReceiveTransaction do
       expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("FILESTORE_REJECTION")
     end
 
+    it "records the actual file name when the received file is renamed" do
+      allow(CfdpMib).to receive(:put_destination_file).and_return([true, "destination_20261203_120000.txt"])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_SUCCESS")
+      expect(receive_transaction.as_json["destination_file_name"]).to eq("destination_20261203_120000.txt")
+    end
+
+    it "reports a filestore rejection returned as [false, nil]" do
+      allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_REJECTION")
+      expect(receive_transaction.as_json["destination_file_name"]).to eq("destination.txt")
+    end
+
+    ['FILESTORE_REJECTION', 'FILE_CHECKSUM_FAILURE'].each do |fault|
+      ['ISSUE_NOTICE_OF_CANCELLATION', 'ABANDON_TRANSACTION'].each do |handler|
+        it "handles #{fault} with #{handler} without duplicate completion" do
+          @destination_entity['fault_handler'][fault] = handler
+          allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil]) if fault == 'FILESTORE_REJECTION'
+          allow(@mock_null_checksum).to receive(:check).and_return(false) if fault == 'FILE_CHECKSUM_FAILURE'
+
+          receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+          receive_transaction.handle_pdu(@file_data_pdu_hash)
+          receive_transaction.handle_pdu(@file_data_pdu_hash2)
+          receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+          # An EOF received before the last segment can leave a check timer armed.
+          receive_transaction.instance_variable_set(:@check_timeout, Time.now - 1)
+          receive_transaction.instance_variable_set(:@check_timeout_count, @source_entity['check_limit'] - 1)
+          @destination_entity['fault_handler']['CHECK_LIMIT_REACHED'] = 'ISSUE_NOTICE_OF_CANCELLATION'
+
+          if handler == 'ISSUE_NOTICE_OF_CANCELLATION'
+            delivery_code = fault == 'FILESTORE_REJECTION' ? 'DATA_COMPLETE' : 'DATA_INCOMPLETE'
+            expect(receive_transaction).to receive(:notice_of_completion).once.and_wrap_original do |original|
+              expect(receive_transaction.delivery_code).to eq(delivery_code)
+              original.call
+            end
+          else
+            expect(receive_transaction).not_to receive(:notice_of_completion)
+          end
+          expect(receive_transaction.check_complete).to be true
+          receive_transaction.update
+          expect(receive_transaction.state).to eq(handler == 'ISSUE_NOTICE_OF_CANCELLATION' ? 'CANCELED' : 'ABANDONED')
+        end
+      end
+    end
+
     it "handles checksum failure" do
       allow(@mock_null_checksum).to receive(:check).and_return(false)
 
@@ -352,6 +413,50 @@ RSpec.describe CfdpReceiveTransaction do
       expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILE_DISCARDED")
       expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("FILE_CHECKSUM_FAILURE")
       expect(receive_transaction.instance_variable_get(:@delivery_code)).to eq("DATA_INCOMPLETE")
+    end
+
+    it "stays suspended when a filestore rejection suspends it and saves again after resume" do
+      @destination_entity['fault_handler']['FILESTORE_REJECTION'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+      @destination_entity['keep_alive_interval'] = 5
+      allow(CfdpMib).to receive(:put_destination_file).and_return([false, nil])
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction).not_to receive(:notice_of_completion)
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(receive_transaction.instance_variable_get(:@tmp_file)).not_to be_nil
+
+      # A retransmitted EOF while suspended must not try to save again
+      receive_transaction.check_complete
+      receive_transaction.update
+      expect(CfdpMib).to have_received(:put_destination_file).once
+      expect(receive_transaction.state).to eq("SUSPENDED")
+
+      RSpec::Mocks.space.proxy_for(receive_transaction).reset
+      allow(CfdpMib).to receive(:put_destination_file).and_return([true, "destination.txt"])
+      receive_transaction.resume
+      receive_transaction.update
+      expect(receive_transaction.state).to eq("FINISHED")
+      expect(receive_transaction.instance_variable_get(:@file_status)).to eq("FILESTORE_SUCCESS")
+      expect(receive_transaction.instance_variable_get(:@condition_code)).to eq("NO_ERROR")
+    end
+
+    it "stays suspended when a checksum failure suspends it" do
+      @destination_entity['fault_handler']['FILE_CHECKSUM_FAILURE'] = 'ISSUE_NOTICE_OF_SUSPENSION'
+      allow(@mock_null_checksum).to receive(:check).and_return(false)
+
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash)
+      receive_transaction.handle_pdu(@file_data_pdu_hash2)
+      receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
+
+      expect(receive_transaction.check_complete).to be true
+      expect(receive_transaction.state).to eq("SUSPENDED")
+      expect(receive_transaction.instance_variable_get(:@tmp_file)).not_to be_nil
     end
 
     it "processes filestore requests" do
@@ -545,6 +650,20 @@ RSpec.describe CfdpReceiveTransaction do
       receive_transaction.update
 
       expect(receive_transaction.instance_variable_get(:@finished_count)).to eq(1)
+    end
+
+    it "clears a pending finished_ack_timeout when a canceled transaction is abandoned" do
+      receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
+      receive_transaction.cancel
+      expect(receive_transaction.instance_variable_get(:@finished_ack_timeout)).not_to be_nil
+      expect(receive_transaction.cleanup_ready?).to be false
+
+      receive_transaction.abandon
+      receive_transaction.update
+
+      expect(receive_transaction.state).to eq("ABANDONED")
+      expect(receive_transaction.instance_variable_get(:@finished_ack_timeout)).to be_nil
+      expect(receive_transaction.cleanup_ready?).to be true
     end
 
     it "handles finished_ack limit reached" do
