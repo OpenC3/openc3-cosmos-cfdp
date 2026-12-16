@@ -277,6 +277,8 @@ class CfdpReceiveTransaction < CfdpTransaction
   end
 
   def update
+    return if @state == "ABANDONED"
+
     if @state != "SUSPENDED"
       if @complete_on_resume and @state == "ACTIVE"
         @complete_on_resume = false

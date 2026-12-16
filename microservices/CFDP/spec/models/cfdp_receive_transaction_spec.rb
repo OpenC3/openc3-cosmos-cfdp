@@ -380,6 +380,11 @@ RSpec.describe CfdpReceiveTransaction do
           receive_transaction.handle_pdu(@file_data_pdu_hash2)
           receive_transaction.instance_variable_set(:@eof_pdu_hash, @eof_pdu_hash)
 
+          # An EOF received before the last segment can leave a check timer armed.
+          receive_transaction.instance_variable_set(:@check_timeout, Time.now - 1)
+          receive_transaction.instance_variable_set(:@check_timeout_count, @source_entity['check_limit'] - 1)
+          @destination_entity['fault_handler']['CHECK_LIMIT_REACHED'] = 'ISSUE_NOTICE_OF_CANCELLATION'
+
           if handler == 'ISSUE_NOTICE_OF_CANCELLATION'
             delivery_code = fault == 'FILESTORE_REJECTION' ? 'DATA_COMPLETE' : 'DATA_INCOMPLETE'
             expect(receive_transaction).to receive(:notice_of_completion).once.and_wrap_original do |original|
@@ -390,6 +395,7 @@ RSpec.describe CfdpReceiveTransaction do
             expect(receive_transaction).not_to receive(:notice_of_completion)
           end
           expect(receive_transaction.check_complete).to be true
+          receive_transaction.update
           expect(receive_transaction.state).to eq(handler == 'ISSUE_NOTICE_OF_CANCELLATION' ? 'CANCELED' : 'ABANDONED')
         end
       end
