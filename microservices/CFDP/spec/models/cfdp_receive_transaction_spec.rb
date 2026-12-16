@@ -462,6 +462,7 @@ RSpec.describe CfdpReceiveTransaction do
     it "does not process expired timers when completion suspends again after resume" do
       @destination_entity['fault_handler']['FILE_CHECKSUM_FAILURE'] = 'ISSUE_NOTICE_OF_SUSPENSION'
       @destination_entity['fault_handler']['CHECK_LIMIT_REACHED'] = 'ISSUE_NOTICE_OF_CANCELLATION'
+      @destination_entity['keep_alive_interval'] = 5
       allow(@mock_null_checksum).to receive(:check).and_return(false)
 
       receive_transaction = CfdpReceiveTransaction.new(@metadata_pdu_hash)
