@@ -96,6 +96,7 @@ class CfdpReceiveTransaction < CfdpTransaction
 
         # Complete
         if @checksum.check(@tmp_file, @eof_pdu_hash['FILE_CHECKSUM'], @full_checksum_needed)
+          @delivery_code = "DATA_COMPLETE"
           # Move file to final destination
           @tmp_file.close
           success = save_destination_file()
@@ -107,17 +108,18 @@ class CfdpReceiveTransaction < CfdpTransaction
             handle_fault()
             return suspend_completion() if @state == "SUSPENDED"
           end
-          @delivery_code = "DATA_COMPLETE"
         else
           # Set before handle_fault so a cancellation reports them in its Finished PDU
           @file_status = "FILE_DISCARDED"
           @condition_code = "FILE_CHECKSUM_FAILURE"
+          @delivery_code = "DATA_INCOMPLETE"
           handle_fault()
           return suspend_completion() if @state == "SUSPENDED"
           @tmp_file.unlink
-          @delivery_code = "DATA_INCOMPLETE"
         end
         @tmp_file = nil
+        # Cancellation already reports completion; abandonment must not send Finished.
+        return true if @state == "CANCELED" or @state == "ABANDONED"
       else
         # Still waiting on file data
         return false
@@ -268,6 +270,19 @@ class CfdpReceiveTransaction < CfdpTransaction
     notice_of_completion()
   end
 
+  # An abandoned transaction sends no further PDUs and update no longer runs its timers, so
+  # clear them. A pending Finished ACK timer would otherwise keep cleanup_ready? false forever.
+  def abandon
+    if @state != "FINISHED"
+      @check_timeout = nil
+      @nak_timeout = nil
+      @keep_alive_timeout = nil
+      @inactivity_timeout = nil
+      @finished_ack_timeout = nil
+    end
+    super()
+  end
+
   def suspend
     if @transmission_mode == "ACKNOWLEDGED"
       super()
@@ -275,6 +290,8 @@ class CfdpReceiveTransaction < CfdpTransaction
   end
 
   def update
+    return if @state == "ABANDONED"
+
     if @state != "SUSPENDED"
       if @complete_on_resume and @state == "ACTIVE"
         @complete_on_resume = false
