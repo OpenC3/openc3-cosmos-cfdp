@@ -96,6 +96,7 @@ class CfdpReceiveTransaction < CfdpTransaction
 
         # Complete
         if @checksum.check(@tmp_file, @eof_pdu_hash['FILE_CHECKSUM'], @full_checksum_needed)
+          @delivery_code = "DATA_COMPLETE"
           # Move file to final destination
           @tmp_file.close
           success = save_destination_file()
@@ -107,17 +108,18 @@ class CfdpReceiveTransaction < CfdpTransaction
             handle_fault()
             return suspend_completion() if @state == "SUSPENDED"
           end
-          @delivery_code = "DATA_COMPLETE"
         else
           # Set before handle_fault so a cancellation reports them in its Finished PDU
           @file_status = "FILE_DISCARDED"
           @condition_code = "FILE_CHECKSUM_FAILURE"
+          @delivery_code = "DATA_INCOMPLETE"
           handle_fault()
           return suspend_completion() if @state == "SUSPENDED"
           @tmp_file.unlink
-          @delivery_code = "DATA_INCOMPLETE"
         end
         @tmp_file = nil
+        # Cancellation already reports completion; abandonment must not send Finished.
+        return true if @state == "CANCELED" or @state == "ABANDONED"
       else
         # Still waiting on file data
         return false
